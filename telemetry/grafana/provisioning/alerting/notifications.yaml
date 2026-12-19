@@ -1,0 +1,19 @@
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: local-webhook
+    receivers:
+      - uid: local_webhook
+        type: webhook
+        settings:
+          url: http://grafana:3000/api/health
+          httpMethod: POST
+
+policies:
+  - orgId: 1
+    receiver: local-webhook
+    group_by: [alertname, service]
+    group_wait: 5s
+    group_interval: 30s
+    repeat_interval: 30m

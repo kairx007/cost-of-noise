@@ -16,7 +16,7 @@ Status values: `todo` | `in-progress` | `PR open` | `merged`.
 | P0 | A | merged | #30 | closed #1, #2, #3 |
 | P1 | A | merged | #31 | closed #4, #5, #6 |
 | P2 | A | pr-open | (see PR) | #7, #8, #9 |
-| P3 | A | todo | - | - |
+| P3 | A | pr-open | (see PR) | - |
 | P4 | A | todo | - | - |
 | P5 | B | todo | - | - |
 | P6 | A | todo | - | - |
@@ -59,4 +59,8 @@ Template:
 
 Done: metrics, logs and traces paths in `config.alloy`, `make validate` fixed. Full facts, measured numbers, decisions and what was NOT verified are in `docs/published/p2.md`. Key: spanmetrics latency is in milliseconds; high-value sampling uses `fintech.high_value`; optimized-services run was not completed.
 
-(P3..P10 sections are added by their owners.)
+## P3: alerts and SLOs (kairx, PR open)
+
+8 rules in `Fintech-Symptoms`, legacy folder deleted, recording rules added. Fault time-to-fire NOT measured; see `docs/published/p3.md`.
+
+(P4..P10 sections are added by their owners.)

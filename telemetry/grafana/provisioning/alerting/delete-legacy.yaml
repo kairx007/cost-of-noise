@@ -1,0 +1,12 @@
+# Removes the legacy Fintech-Noise rules from Grafana's database (provisioned rules survive file deletion).
+apiVersion: 1
+
+deleteRules:
+  - orgId: 1
+    uid: noisy_latency_flap_1
+  - orgId: 1
+    uid: noisy_latency_flap_2_dup
+  - orgId: 1
+    uid: noisy_traffic_present
+  - orgId: 1
+    uid: noisy_series_warning
