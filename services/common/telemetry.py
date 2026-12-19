@@ -201,7 +201,14 @@ def setup_telemetry(app: FastAPI, service_name: str) -> logging.Logger:
     logger.addHandler(otel_handler)
     logger.propagate = False
 
-    FastAPIInstrumentor.instrument_app(app)
+    if PROFILE == "optimized":
+        # Probes and Prometheus scrapes are not business traffic: no server span for them, and no
+        # internal ASGI 'http send' / 'http receive' child spans (3 spans per request otherwise).
+        FastAPIInstrumentor.instrument_app(
+            app, excluded_urls="/health,/metrics", exclude_spans=["send", "receive"]
+        )
+    else:
+        FastAPIInstrumentor.instrument_app(app)
     if not _HTTPX_INSTRUMENTED:
         HTTPXClientInstrumentor().instrument()
         _HTTPX_INSTRUMENTED = True
