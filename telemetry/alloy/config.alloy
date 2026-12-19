@@ -36,11 +36,35 @@ prometheus.relabel "clean" {
 		action        = "drop"
 	}
 
-	// Backstop: the services no longer emit these labels (Phase 1), but a future regression must not
-	// be able to explode cardinality again.
+	// Backstop for a source regression (the services no longer emit these labels since Phase 1).
+	//
+	// instance_ip is the container hostname: constant per service, so stripping it cannot make two
+	// series collide.
 	rule {
-		regex  = "user_id|tx_id|request_id|instance_ip"
+		regex  = "instance_ip"
 		action = "labeldrop"
+	}
+
+	// user_id, tx_id and request_id are different on (almost) every request. Stripping them would merge
+	// thousands of series into one label set; Prometheus then rejects the duplicates ("duplicate sample
+	// for timestamp") and the surviving values are meaningless. So refuse those series instead of
+	// storing wrong numbers: fail closed. RED stays exact because it is also derived from spans.
+	rule {
+		source_labels = ["user_id"]
+		regex         = ".+"
+		action        = "drop"
+	}
+
+	rule {
+		source_labels = ["tx_id"]
+		regex         = ".+"
+		action        = "drop"
+	}
+
+	rule {
+		source_labels = ["request_id"]
+		regex         = ".+"
+		action        = "drop"
 	}
 
 	forward_to = [prometheus.remote_write.local.receiver]
@@ -71,7 +95,7 @@ otelcol.processor.memory_limiter "default" {
 	spike_limit_percentage = 25
 
 	output {
-		traces = [otelcol.processor.batch.traces.input]
+		traces = [otelcol.processor.filter.traces.input]
 		logs   = [otelcol.processor.filter.logs.input, otelcol.exporter.loki.gross.input]
 	}
 }
@@ -219,8 +243,159 @@ loki.write "default" {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 3. TRACES: still the starter passthrough, replaced in the traces commit
+// 3. TRACES: filter noise, derive RED metrics from everything left, then keep what matters
 // ---------------------------------------------------------------------------------------------
+
+// Order matters. Probe spans are removed first so they cannot pollute RED metrics or sampling
+// decisions. Span metrics are computed next, on every remaining span, so rate, errors and latency
+// stay exact however hard the sampler cuts. Only then does tail sampling decide what to store.
+otelcol.processor.filter "traces" {
+	error_mode = "ignore"
+
+	traces {
+		span = [
+			// Server spans for the liveness probe and for Prometheus scrapes (and their ASGI children).
+			"attributes[\"http.target\"] == \"/health\"",
+			"IsMatch(name, \"^(GET|POST) /(health|metrics)\")",
+			// Internal ASGI 'http send' / 'http receive' child spans: no information, 2-3 per request.
+			"kind == SPAN_KIND_INTERNAL and IsMatch(name, \" http (send|receive)$\")",
+		]
+	}
+
+	output {
+		traces = [otelcol.processor.transform.traces.input]
+	}
+}
+
+// The tail sampler's numeric_attribute policy only reads integer attributes in this Alloy version, and
+// fintech.amount_inr is a float, so it silently never matched (measured: 4 of 40 kept, which is just the
+// 10% baseline; the same amount as an int was kept 40 of 40). Flag high-value spans as a boolean instead.
+otelcol.processor.transform "traces" {
+	error_mode = "ignore"
+
+	trace_statements {
+		context    = "span"
+		statements = [
+			"set(attributes[\"fintech.high_value\"], true) where attributes[\"fintech.amount_inr\"] >= 5000",
+		]
+	}
+
+	output {
+		traces = [otelcol.connector.spanmetrics.default.input, otelcol.processor.tail_sampling.default.input]
+	}
+}
+
+otelcol.connector.spanmetrics "default" {
+	// Flush every 10 s (default 60 s) so short faults show up in rate() windows of 1-2 minutes.
+	metrics_flush_interval = "10s"
+
+	histogram {
+		explicit {
+			// 800ms is the SLO threshold, so it is an explicit bucket edge.
+			buckets = ["10ms", "25ms", "50ms", "100ms", "250ms", "500ms", "800ms", "1s", "2500ms", "5s"]
+		}
+	}
+
+	// Bounded dimensions only. Never tx_id, user_id or trace_id here.
+	dimension {
+		name = "http.route"
+	}
+
+	dimension {
+		name = "http.status_code"
+	}
+
+	dimension {
+		name = "fintech.corridor"
+	}
+
+	dimension {
+		name = "fintech.merchant_tier"
+	}
+
+	// Attach a trace id to histogram buckets so a latency spike on a dashboard links to a real trace.
+	exemplars {
+		enabled = true
+	}
+
+	output {
+		metrics = [otelcol.exporter.prometheus.spanmetrics.input]
+	}
+}
+
+otelcol.exporter.prometheus "spanmetrics" {
+	forward_to = [prometheus.remote_write.local.receiver]
+}
+
+// Keep a trace if ANY policy matches. The probabilistic policy is last so it cannot pre-empt the others.
+// Single Alloy instance: every span of a trace must reach the same sampler (scaling out would need a
+// load-balancing exporter keyed by trace id).
+otelcol.processor.tail_sampling "default" {
+	// Longer than the slowest trace (fraud timeout 1.5 s, slow settlement up to 2.2 s).
+	decision_wait = "5s"
+	num_traces    = 5000
+
+	policy {
+		name = "errors"
+		type = "status_code"
+
+		status_code {
+			status_codes = ["ERROR"]
+		}
+	}
+
+	policy {
+		name = "slow"
+		type = "latency"
+
+		latency {
+			threshold_ms = 800
+		}
+	}
+
+	policy {
+		name = "high_value"
+		type = "boolean_attribute"
+
+		boolean_attribute {
+			key   = "fintech.high_value"
+			value = true
+		}
+	}
+
+	policy {
+		name = "silent_mismatch"
+		type = "boolean_attribute"
+
+		boolean_attribute {
+			key   = "fintech.silent_mismatch"
+			value = true
+		}
+	}
+
+	policy {
+		name = "ledger_mismatch"
+		type = "boolean_attribute"
+
+		boolean_attribute {
+			key   = "fintech.ledger_mismatch"
+			value = true
+		}
+	}
+
+	policy {
+		name = "baseline"
+		type = "probabilistic"
+
+		probabilistic {
+			sampling_percentage = 10
+		}
+	}
+
+	output {
+		traces = [otelcol.processor.batch.traces.input]
+	}
+}
 
 otelcol.processor.batch "traces" {
 	send_batch_size = 512
