@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Response
@@ -21,39 +22,110 @@ from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
-
-# Deliberately high-cardinality metrics (Trap 1: unbounded user_id, tx_id, request_id, instance_ip)
-FINTECH_REQUESTS_TOTAL = Counter(
-    "fintech_http_requests_total",
-    "Total HTTP requests across fintech services (intentionally over-labeled)",
-    ["service", "endpoint", "status_code", "user_id", "tx_id", "request_id", "instance_ip"],
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    REGISTRY,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
 )
 
-FINTECH_PAYMENT_VOLUME_INR = Counter(
-    "fintech_payment_volume_inr_total",
-    "Payment volume in INR (intentionally includes unbounded tx_id and merchant_tier)",
-    ["service", "status", "merchant_tier", "user_id", "tx_id"],
-)
+PROFILES = ("legacy", "optimized")
+NA = "na"  # value for a dimension a service does not know (see docs/contracts.md section 2)
 
-FINTECH_REQUEST_DURATION_SECONDS = Histogram(
-    "fintech_request_duration_seconds",
-    "Request duration in seconds",
-    ["service", "endpoint", "status"],
-    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
-)
 
-FINTECH_SILENT_MISMATCH_TOTAL = Counter(
-    "fintech_silent_settlement_mismatch_total",
-    "Silent HTTP 200 settlement mismatches between charged amount and ledger amount",
-    ["service", "corridor"],
-)
+def resolve_profile(raw: str | None) -> str:
+    """Normalise TELEMETRY_PROFILE. Unset means 'optimized'; an unknown value fails loudly.
 
-FINTECH_ACTIVE_FAULT_GAUGE = Gauge(
-    "fintech_active_fault_mode",
-    "Current chaos fault mode flag (1 when active)",
-    ["service", "mode"],
-)
+    Failing fast is deliberate: a typo such as 'legcay' must not silently run the wrong
+    pipeline and produce a 'before' or 'after' report that measures the wrong thing.
+    """
+    value = (raw or "optimized").strip().lower()
+    if value not in PROFILES:
+        raise ValueError(f"TELEMETRY_PROFILE must be one of {PROFILES}, got {raw!r}")
+    return value
+
+
+PROFILE = resolve_profile(os.getenv("TELEMETRY_PROFILE"))
+
+
+@dataclass(frozen=True)
+class Metrics:
+    """The Prometheus metric set for one profile.
+
+    Prometheus fixes a metric's label names when it is created, so the two profiles cannot
+    share definitions. Building them from one factory keeps a single source of truth and lets
+    tests build both profiles side by side with separate registries.
+    """
+
+    profile: str
+    requests_total: Counter
+    request_duration: Histogram
+    payment_volume_inr: Counter
+    silent_mismatch_total: Counter
+    active_fault_gauge: Gauge
+
+
+def build_metrics(profile: str, registry: CollectorRegistry = REGISTRY) -> Metrics:
+    legacy = profile == "legacy"
+    # legacy: the original over-labelled series (Trap 1), kept exactly so the "before" run is honest.
+    # optimized: bounded labels only (docs/contracts.md section 3).
+    requests_labels = (
+        ["service", "endpoint", "status_code", "user_id", "tx_id", "request_id", "instance_ip"]
+        if legacy
+        else ["service", "endpoint", "status_code", "status_class", "corridor", "merchant_tier"]
+    )
+    volume_labels = (
+        ["service", "status", "merchant_tier", "user_id", "tx_id"]
+        if legacy
+        else ["service", "status", "corridor", "merchant_tier"]
+    )
+    return Metrics(
+        profile=profile,
+        requests_total=Counter(
+            "fintech_http_requests_total",
+            "Total HTTP requests across fintech services",
+            requests_labels,
+            registry=registry,
+        ),
+        request_duration=Histogram(
+            "fintech_request_duration_seconds",
+            "Request duration in seconds",
+            ["service", "endpoint", "status"],
+            buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
+            registry=registry,
+        ),
+        payment_volume_inr=Counter(
+            "fintech_payment_volume_inr_total",
+            "Payment volume in INR",
+            volume_labels,
+            registry=registry,
+        ),
+        silent_mismatch_total=Counter(
+            "fintech_silent_settlement_mismatch_total",
+            "Silent HTTP 200 settlement mismatches between charged amount and ledger amount",
+            ["service", "corridor"],
+            registry=registry,
+        ),
+        active_fault_gauge=Gauge(
+            "fintech_active_fault_mode",
+            "Current chaos fault mode flag (1 when active)",
+            ["service", "mode"],
+            registry=registry,
+        ),
+    )
+
+
+METRICS = build_metrics(PROFILE)
+
+# Backwards-compatible names used by the service modules.
+FINTECH_REQUESTS_TOTAL = METRICS.requests_total
+FINTECH_PAYMENT_VOLUME_INR = METRICS.payment_volume_inr
+FINTECH_REQUEST_DURATION_SECONDS = METRICS.request_duration
+FINTECH_SILENT_MISMATCH_TOTAL = METRICS.silent_mismatch_total
+FINTECH_ACTIVE_FAULT_GAUGE = METRICS.active_fault_gauge
 
 _HTTPX_INSTRUMENTED = False
 
@@ -155,6 +227,16 @@ def start_debug_heartbeat(logger: logging.Logger, service_name: str, interval_s:
     thread.start()
 
 
+def status_class(status_code: int) -> str:
+    """HTTP status class label value: 2xx, 4xx, 5xx (contracts section 2)."""
+    return f"{status_code // 100}xx"
+
+
+def status_bucket(status_code: int) -> str:
+    """Coarse outcome used by the duration histogram and the INR volume counter."""
+    return "error" if status_code >= 500 else ("client_err" if status_code >= 400 else "ok")
+
+
 def record_high_cardinality_metric(
     *,
     service: str,
@@ -165,35 +247,58 @@ def record_high_cardinality_metric(
     request_id: str,
     duration_s: float,
     amount_inr: float = 0.0,
-    merchant_tier: str = "standard",
+    merchant_tier: str = NA,
+    corridor: str = NA,
+    metrics: Metrics | None = None,
 ) -> None:
-    """Record metrics carrying intentional high-cardinality labels."""
-    host_ip = socket.gethostname()
-    FINTECH_REQUESTS_TOTAL.labels(
-        service=service,
-        endpoint=endpoint,
-        status_code=str(status_code),
-        user_id=user_id,
-        tx_id=tx_id,
-        request_id=request_id,
-        instance_ip=host_ip,
-    ).inc()
+    """Record RED and INR metrics for one request.
 
-    status_bucket = "error" if status_code >= 500 else ("client_err" if status_code >= 400 else "ok")
-    FINTECH_REQUEST_DURATION_SECONDS.labels(
-        service=service,
-        endpoint=endpoint,
-        status=status_bucket,
-    ).observe(duration_s)
+    The name is historical (the starter kit's trap). Under the ``legacy`` profile it still records
+    the unbounded user_id / tx_id / request_id / instance_ip labels. Under ``optimized`` those
+    arguments are accepted but never become labels: identifiers belong in logs and traces
+    (where they are searchable per request), not in metric labels (where each value is a series).
+    """
+    m = metrics or METRICS
+    bucket = status_bucket(status_code)
 
-    if amount_inr > 0:
-        FINTECH_PAYMENT_VOLUME_INR.labels(
+    if m.profile == "legacy":
+        m.requests_total.labels(
             service=service,
-            status=status_bucket,
-            merchant_tier=merchant_tier,
+            endpoint=endpoint,
+            status_code=str(status_code),
             user_id=user_id,
             tx_id=tx_id,
-        ).inc(amount_inr)
+            request_id=request_id,
+            instance_ip=socket.gethostname(),
+        ).inc()
+    else:
+        m.requests_total.labels(
+            service=service,
+            endpoint=endpoint,
+            status_code=str(status_code),
+            status_class=status_class(status_code),
+            corridor=corridor,
+            merchant_tier=merchant_tier,
+        ).inc()
+
+    m.request_duration.labels(service=service, endpoint=endpoint, status=bucket).observe(duration_s)
+
+    if amount_inr > 0:
+        if m.profile == "legacy":
+            m.payment_volume_inr.labels(
+                service=service,
+                status=bucket,
+                merchant_tier=merchant_tier,
+                user_id=user_id,
+                tx_id=tx_id,
+            ).inc(amount_inr)
+        else:
+            m.payment_volume_inr.labels(
+                service=service,
+                status=bucket,
+                corridor=corridor,
+                merchant_tier=merchant_tier,
+            ).inc(amount_inr)
 
 
 def emit_noisy_request_logs(
