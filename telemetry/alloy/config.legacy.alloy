@@ -1,0 +1,72 @@
+// Deliberately over-instrumented Grafana Alloy config for Track 2 starter kit.
+// Optimize this pipeline: drop high-cardinality labels, filter DEBUG/health noise,
+// and configure metric-first spanmetrics + tail-based trace sampling.
+
+prometheus.scrape "fintech_services" {
+  targets = [
+    { "__address__" = "payment-gateway:8011", "service" = "payment-gateway" },
+    { "__address__" = "ledger-service:8012",  "service" = "ledger-service"  },
+    { "__address__" = "fraud-check:8013",     "service" = "fraud-check"     },
+  ]
+  scrape_interval = "10s"
+  forward_to      = [prometheus.relabel.passthrough.receiver]
+}
+
+prometheus.relabel "passthrough" {
+  // Currently forwards ALL unbounded labels (user_id, tx_id, request_id, instance_ip).
+  forward_to = [prometheus.remote_write.local.receiver]
+}
+
+prometheus.remote_write "local" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+  }
+}
+
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.processor.batch.default.input]
+    logs   = [otelcol.processor.batch.default.input]
+  }
+}
+
+otelcol.processor.batch "default" {
+  send_batch_size = 512
+  timeout         = "2s"
+  output {
+    // Currently sends 100% of traces (including /health and routine healthy calls) to Tempo.
+    traces = [otelcol.exporter.otlp.tempo.input]
+    // Currently ships 100% of DEBUG heartbeats and unredacted payload logs to Loki.
+    logs   = [otelcol.exporter.loki.default.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "tempo:4317"
+    tls {
+      insecure = true
+    }
+  }
+}
+
+otelcol.exporter.loki "default" {
+  forward_to = [loki.process.passthrough.receiver]
+}
+
+loki.process "passthrough" {
+  // Add stage.drop / stage.replace rules here to cut noisy DEBUG logs and redact PII.
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

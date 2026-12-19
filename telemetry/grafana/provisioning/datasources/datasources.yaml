@@ -46,3 +46,10 @@ datasources:
         datasourceUid: prometheus
       nodeGraph:
         enabled: true
+
+  # Built-in TestData source. Used by the recorded before/after dashboard (Phase 8)
+  # so the numbers render even on an empty stack.
+  - name: TestData
+    type: grafana-testdata-datasource
+    uid: testdata
+    access: proxy
