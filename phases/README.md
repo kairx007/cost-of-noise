@@ -16,8 +16,8 @@ comment on that phase's GitHub issue with label `contract-change`. Shared facts 
 
 | Owner | Role | Phases |
 |---|---|---|
-| **A** (`kairx`) | Data, alerts and scaffold | P0, P1, P3, P4, P6, P8, P10 |
-| **B** (`bytekandy`) | Pipeline and platform | P2, P5, P7, P9 |
+| **A** (`kairx`) | Data, alerts, scaffold and Alloy pipeline | P0, P1, P2, P3, P4, P6, P8, P10 |
+| **B** (`bytekandy`) | Platform and delivery | P5, P7, P9 (more phases can be moved to B: see TRACK.md) |
 
 ## Phase index
 
@@ -25,7 +25,7 @@ comment on that phase's GitHub issue with label `contract-change`. Shared facts 
 |---|---|---|---|---|---|
 | [P0](phase-0-scaffold-contracts.md) | Scaffold, compose wiring, contracts | A | must | 25 min | none (do first) |
 | [P1](phase-1-instrumentation.md) | Instrumentation and metric hygiene | A | must | 60 min | contracts only |
-| [P2](phase-2-alloy-pipeline.md) | Alloy pipeline (metrics, logs, traces) | B | must | 90 min | P0 |
+| [P2](phase-2-alloy-pipeline.md) | Alloy pipeline (metrics, logs, traces) | A | must | 90 min | P0 |
 | [P3](phase-3-alerts-slo.md) | Alerts, SLOs, recording rules | A | must | 60 min | contracts only |
 | [P4](phase-4-proof-measurement.md) | Measurement and proof invariants | A | must | 60 min | P1, P2 running |
 | [P5](phase-5-dashboards.md) | Grafana dashboards | B | must | 60 min | P0, contracts |
@@ -56,7 +56,7 @@ Cut line if time runs short: drop P7, then P10, then P8, then the SLO multi-wind
 | `docker-compose.yml`, `.env.example`, `Makefile` | P0 (kairx), then P7 (bytekandy). Strictly sequential: P7 starts only after P0 is merged. |
 | `docs/contracts.md`, `phases/**`, `AGENTS.md` | P0 (frozen after) |
 | `telemetry/alloy/config.legacy.alloy` | P0 (copy of original, never edited again) |
-| `telemetry/alloy/config.alloy` | P2, then P7 (same owner B, sequential) |
+| `telemetry/alloy/config.alloy` | P2 (kairx), then P7 (bytekandy). Strictly sequential: P7 starts only after P2 is merged. |
 | `telemetry/grafana/provisioning/datasources/**`, `.../dashboards/provider.yaml` | P0 |
 | `telemetry/grafana/dashboards/cost-of-noise.json`, `service-health.json`, `incident-triage.json` | P5 |
 | `telemetry/grafana/dashboards/recorded-before-after.json` | P8 |

@@ -8,14 +8,14 @@ Status values: `todo` | `in-progress` | `PR open` | `merged`.
 - Phase scope/owned files/steps/acceptance: `phases/phase-<n>-*.md`
 - Ownership + dependency waves: `phases/README.md` (only if unsure who owns a file)
 - Rationale: `project.md` (only sections your phase file points to)
-- Branch: `phase-<n>/<slug>`. Owners: A=kairx (P0,1,3,4,6,8,10), B=bytekandy (P2,5,7,9)
+- Branch: `phase-<n>/<slug>`. Owners: A=kairx (P0,1,2,3,4,6,8,10), B=bytekandy (P5,7,9); P2 moved to kairx on 2026-12-19, more can move to B
 
 ## Status board
 | Phase | Owner | Status | PR | Issues |
 |---|---|---|---|---|
 | P0 | A | merged | #30 | closed #1, #2, #3 |
-| P1 | A | PR open | #31 | closes #4, #5, #6 |
-| P2 | B | todo | - | - |
+| P1 | A | merged | #31 | closed #4, #5, #6 |
+| P2 | A | in-progress | - | #7, #8, #9 |
 | P3 | A | todo | - | - |
 | P4 | A | todo | - | - |
 | P5 | B | todo | - | - |
@@ -47,7 +47,7 @@ Template:
 - Next phase must know: contracts are frozen once P0 merges; changes only via a `contract-change` comment. An Alloy/Grafana image bump needs a `contract-change` on the P0 issue (kairx applies it).
 - contract-change requests open: none. Issue #3 closed: cross-owner review is flexible; contract fixes go through a `contract-change` comment.
 
-### P1: Instrumentation and metric hygiene  [PR open #31]
+### P1: Instrumentation and metric hygiene  [merged #31]
 - Delivered: `services/common/telemetry.py` (profile switch, `build_metrics`, bounding, pre-init, settlement helpers), the 3 `app.py` files, `services/traffic_gen/runner.py` (seed + journal), `services/tests/` (conftest + 3 new test files), `docs/published/p1.md` (decision log D1-D13).
 - Verified: `pytest -q` in the py3.12 service image -> 23 passed. `make after`: 0 banned labels in all 3 `/metrics`; 54 request series (also 54 in Prometheus); mismatch counter 0.0 x 4 corridors before any fault; normal mode settled == charged (45,136.30); `silent_mismatch` 12 s: charged +27,201.44 vs settled +2,720.16, counter 0 -> 14, still HTTP 200; `settlement_slow` WARN logged; `make replay` ok.
 - Published facts: label sets and headers in `docs/published/p1.md` s2. `/pay` returns `X-Tx-Id` and `X-Trace-Id` on every outcome. Journal: `docker exec traffic-gen cat /tmp/traffic_journal.jsonl` (lost on container recreate). `TRAFFIC_SEED` empty = unset. Tests run in the py3.12 image (host python 3.15 cannot build pydantic-core).
