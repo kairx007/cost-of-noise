@@ -15,7 +15,7 @@ Status values: `todo` | `in-progress` | `PR open` | `merged`.
 |---|---|---|---|---|
 | P0 | A | merged | #30 | closed #1, #2, #3 |
 | P1 | A | merged | #31 | closed #4, #5, #6 |
-| P2 | A | in-progress | - | #7, #8, #9 |
+| P2 | A | pr-open | (see PR) | #7, #8, #9 |
 | P3 | A | todo | - | - |
 | P4 | A | todo | - | - |
 | P5 | B | todo | - | - |
@@ -55,4 +55,8 @@ Template:
 - Next phase must know: `/health`, `/metrics` and ASGI send/receive spans exist only under `legacy`, so P2 must prove its span filter against legacy services. Apps still emit DEBUG, emails and card last-4 in both profiles. Settled/charged ratio is ~1.0 normally and ~0.1 in a pure mismatch window.
 - contract-change requests open: none.
 
-(P2..P10 sections are added by their owners.)
+## P2: Alloy pipeline (kairx, PR open)
+
+Done: metrics, logs and traces paths in `config.alloy`, `make validate` fixed. Full facts, measured numbers, decisions and what was NOT verified are in `docs/published/p2.md`. Key: spanmetrics latency is in milliseconds; high-value sampling uses `fintech.high_value`; optimized-services run was not completed.
+
+(P3..P10 sections are added by their owners.)
