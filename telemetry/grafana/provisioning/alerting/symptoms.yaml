@@ -1,0 +1,291 @@
+# Symptom-based alerts (folder Fintech-Symptoms). Replaces the deleted noisy-alerts.yaml.
+# Query rule state:  curl -s -u admin:admin localhost:3000/api/prometheus/grafana/api/v1/rules
+# Never alert on fintech_active_fault_mode or on per-user / per-transaction labels.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: fintech_symptoms
+    folder: Fintech-Symptoms
+    interval: 10s
+    rules:
+      - uid: slo_availability_fast_burn
+        title: "SLO availability fast burn (/pay)"
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: page
+          service: payment-gateway
+          team: payments
+        annotations:
+          summary: "99.9% availability burning at 14.4x"
+          description: "Demo windows 1m and 5m. Real-world values: 5m and 1h at 14.4x (2% of a 30-day budget in 1h)."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#slo_availability_fast_burn"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: '(sum(rate(fintech_http_requests_total{service="payment-gateway",endpoint="/pay",status_class="5xx"}[1m])) / sum(rate(fintech_http_requests_total{service="payment-gateway",endpoint="/pay"}[1m])) > 0.0144) and (sum(rate(fintech_http_requests_total{service="payment-gateway",endpoint="/pay",status_class="5xx"}[5m])) / sum(rate(fintech_http_requests_total{service="payment-gateway",endpoint="/pay"}[5m])) > 0.00144)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.5]}
+              refId: C
+      - uid: slo_availability_slow_burn
+        title: "SLO availability slow burn (/pay)"
+        condition: C
+        for: 30s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: ticket
+          service: payment-gateway
+          team: payments
+        annotations:
+          summary: "99.9% availability burning at 6x"
+          description: "Demo window 15m. Real-world values: 30m and 6h at 6x (5% of budget in 6h)."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#slo_availability_slow_burn"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: '(sum(rate(fintech_http_requests_total{service="payment-gateway",endpoint="/pay",status_class="5xx"}[15m])) / sum(rate(fintech_http_requests_total{service="payment-gateway",endpoint="/pay"}[15m])) > 0.006)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.5]}
+              refId: C
+      - uid: latency_p95_degradation
+        title: "Payment p95 latency above 800ms"
+        condition: C
+        for: 10s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: page
+          service: payment-gateway
+          team: payments
+        annotations:
+          summary: "p95 latency above 0.8s"
+          description: "Replaces both legacy latency rules. 800ms is also a spanmetrics bucket edge."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#latency_p95_degradation"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: 'fintech:latency_p95_seconds:5m{service="payment-gateway"}'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.8]}
+              refId: C
+      - uid: silent_settlement_mismatch_counter
+        title: "Silent settlement mismatch (counter)"
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: page
+          service: payment-gateway
+          team: payments
+        annotations:
+          summary: "HTTP 200 but ledger disagrees"
+          description: "Payments return 200 while settled INR differs from charged INR. Detector 1 of 2."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#silent_settlement_mismatch_counter"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: 'sum(increase(fintech_silent_settlement_mismatch_total[2m]))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+              refId: C
+      - uid: silent_settlement_mismatch_ratio
+        title: "Silent settlement mismatch (INR gap ratio)"
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: page
+          service: payment-gateway
+          team: payments
+        annotations:
+          summary: "Settled INR is below charged INR"
+          description: "Independent detector: works even if the mismatch counter is missing. Detector 2 of 2."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#silent_settlement_mismatch_ratio"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: 'fintech:settlement_gap_ratio:rate2m'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.005]}
+              refId: C
+      - uid: fraud_check_degradation
+        title: "fraud-check degradation"
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: page
+          service: fraud-check
+          team: payments
+        annotations:
+          summary: "fraud-check 5xx ratio above 5%"
+          description: "Fraud model timing out (fraud_model_timeout logs)."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#fraud_check_degradation"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: 'sum(rate(fintech_http_requests_total{service="fraud-check",status_class="5xx"}[1m])) / sum(rate(fintech_http_requests_total{service="fraud-check"}[1m]))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.05]}
+              refId: C
+      - uid: pipeline_deadman
+        title: "Telemetry pipeline dead"
+        condition: C
+        for: 30s
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: page
+          service: alloy
+          team: payments
+        annotations:
+          summary: "No request metrics received for 2m"
+          description: "Alloy stopped, scrape broken, or no traffic. A silent pipeline must not look healthy."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#pipeline_deadman"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: 'sum(rate(fintech_http_requests_total{service="payment-gateway"}[2m]))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: lt, params: [0.0001]}
+              refId: C
+      - uid: cardinality_budget
+        title: "Series cardinality over budget"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: ticket
+          service: prometheus
+          team: payments
+        annotations:
+          summary: "Head series above budget"
+          description: "Budget is 3000 head series for this prototype. A banned label has likely come back."
+          runbook_url: "https://github.com/kairx007/cost-of-noise/blob/main/docs/published/p3.md#cardinality_budget"
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              expr: 'prometheus_tsdb_head_series'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model: {type: reduce, reducer: last, expression: A, refId: B}
+          - refId: C
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [3000]}
+              refId: C

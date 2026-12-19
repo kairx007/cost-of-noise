@@ -1,0 +1,18 @@
+# Recording rules (contract: docs/contracts.md section 7). Check: promtool check rules telemetry/prometheus/rules/sli.yml
+groups:
+  - name: fintech_sli
+    interval: 10s
+    rules:
+      - record: fintech:requests:rate1m
+        expr: sum by (service) (rate(fintech_http_requests_total[1m]))
+      - record: fintech:error_ratio:rate5m
+        expr: |
+          sum by (service) (rate(fintech_http_requests_total{status_class="5xx"}[5m]))
+            / sum by (service) (rate(fintech_http_requests_total[5m]))
+      - record: fintech:latency_p95_seconds:5m
+        expr: histogram_quantile(0.95, sum by (service, le) (rate(fintech_request_duration_seconds_bucket[5m])))
+      # 1 - settled/charged on the gateway. Normally ~0; ~0.9 in a pure silent_mismatch window.
+      - record: fintech:settlement_gap_ratio:rate2m
+        expr: |
+          1 - (sum(rate(fintech_payment_settled_inr_total{service="payment-gateway"}[2m]))
+               / sum(rate(fintech_payment_volume_inr_total{service="payment-gateway",status="ok"}[2m])))
