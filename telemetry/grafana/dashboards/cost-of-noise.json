@@ -1,0 +1,727 @@
+{
+ "uid": "cost-of-noise",
+ "title": "Cost of Noise: what we saved",
+ "tags": [
+  "cost-of-noise"
+ ],
+ "schemaVersion": 39,
+ "version": 1,
+ "refresh": "10s",
+ "editable": true,
+ "time": {
+  "from": "now-15m",
+  "to": "now"
+ },
+ "timepicker": {},
+ "templating": {
+  "list": [
+   {
+    "type": "textbox",
+    "name": "before_series",
+    "label": "Before active series (from reports/before.json)",
+    "query": "0",
+    "current": {
+     "text": "0",
+     "value": "0"
+    },
+    "options": [
+     {
+      "text": "0",
+      "value": "0",
+      "selected": true
+     }
+    ]
+   },
+   {
+    "type": "textbox",
+    "name": "price_per_gb_logs",
+    "label": "INR per GB logs (assumption)",
+    "query": "0",
+    "current": {
+     "text": "0",
+     "value": "0"
+    },
+    "options": [
+     {
+      "text": "0",
+      "value": "0",
+      "selected": true
+     }
+    ]
+   },
+   {
+    "type": "textbox",
+    "name": "price_per_gb_traces",
+    "label": "INR per GB traces (assumption)",
+    "query": "0",
+    "current": {
+     "text": "0",
+     "value": "0"
+    },
+    "options": [
+     {
+      "text": "0",
+      "value": "0",
+      "selected": true
+     }
+    ]
+   },
+   {
+    "type": "textbox",
+    "name": "price_per_1k_series",
+    "label": "INR per 1k series/month (assumption)",
+    "query": "0",
+    "current": {
+     "text": "0",
+     "value": "0"
+    },
+    "options": [
+     {
+      "text": "0",
+      "value": "0",
+      "selected": true
+     }
+    ]
+   }
+  ]
+ },
+ "annotations": {
+  "list": []
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "row",
+   "title": "Active series",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": []
+  },
+  {
+   "id": 2,
+   "type": "stat",
+   "title": "Active series BEFORE (frozen, $before_series)",
+   "description": "Constant typed into the variable above, taken from reports/before.json (P4). 0 = not set yet.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "vector($before_series)",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "type": "stat",
+   "title": "Active series AFTER (live)",
+   "description": "Prometheus head series. Includes Prometheus/Alloy self metrics, so compare like with like against before.json.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 6,
+    "y": 1,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "prometheus_tsdb_head_series",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "stat",
+   "title": "Series saved %",
+   "description": "No data until before_series is set.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 1,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "(1 - prometheus_tsdb_head_series / scalar(vector($before_series) > 0)) * 100",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "stat",
+   "title": "Samples/s ingested",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 18,
+    "y": 1,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "rate(prometheus_tsdb_head_samples_appended_total[1m])",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "type": "row",
+   "title": "Logs and traces",
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": []
+  },
+  {
+   "id": 7,
+   "type": "timeseries",
+   "title": "Log bytes/s: gross (before filter) vs net (sent to Loki)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 12,
+    "h": 7
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps"
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(loki_process_custom_gross_log_bytes_total[1m]))",
+     "legendFormat": "gross",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(loki_process_custom_net_log_bytes_total[1m]))",
+     "legendFormat": "net",
+     "refId": "B"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "type": "stat",
+   "title": "Log bytes saved % (5m)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 6,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "(1 - sum(rate(loki_process_custom_net_log_bytes_total[5m])) / sum(rate(loki_process_custom_gross_log_bytes_total[5m]))) * 100",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "type": "stat",
+   "title": "DEBUG lines dropped/s",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 18,
+    "y": 6,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(loki_process_dropped_lines_total{reason=\"debug_noise\"}[1m]))",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "type": "timeseries",
+   "title": "Spans/s: received vs exported by Alloy",
+   "description": "Exported also includes spanmetrics output if the exporter label matches; see docs/published/p2.md.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 13,
+    "w": 12,
+    "h": 7
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(otelcol_receiver_accepted_spans_total[1m]))",
+     "legendFormat": "received",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(otelcol_exporter_sent_spans_total[1m]))",
+     "legendFormat": "exported",
+     "refId": "B"
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "type": "stat",
+   "title": "Spans saved % (5m)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 13,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "(1 - sum(rate(otelcol_exporter_sent_spans_total[5m])) / sum(rate(otelcol_receiver_accepted_spans_total[5m]))) * 100",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 12,
+   "type": "stat",
+   "title": "PII backstop hits (should be ~0)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 18,
+    "y": 13,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(loki_process_custom_pii_backstop_hits_total) or vector(0)",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 13,
+   "type": "row",
+   "title": "Rupee cost (ASSUMPTIONS: set the prices from the vendor price list)",
+   "gridPos": {
+    "x": 0,
+    "y": 20,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": []
+  },
+  {
+   "id": 14,
+   "type": "stat",
+   "title": "Logs INR/month BEFORE (gross)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 21,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyINR",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "((sum(rate(loki_process_custom_gross_log_bytes_total[1m])))*86400*30/1e9)*$price_per_gb_logs",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 15,
+   "type": "stat",
+   "title": "Logs INR/month AFTER (net)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 6,
+    "y": 21,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyINR",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "((sum(rate(loki_process_custom_net_log_bytes_total[1m])))*86400*30/1e9)*$price_per_gb_logs",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 16,
+   "type": "stat",
+   "title": "Series INR/month BEFORE vs AFTER (after shown)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 21,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyINR",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "(prometheus_tsdb_head_series/1000)*$price_per_1k_series",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 17,
+   "type": "stat",
+   "title": "Traces INR/month AFTER (exported spans ~1 KB each, assumption)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 18,
+    "y": 21,
+    "w": 6,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyINR",
+     "noValue": "no data"
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "area"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "((sum(rate(otelcol_exporter_sent_spans_total[1m])))*1024*86400*30/1e9)*$price_per_gb_traces",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 18,
+   "type": "row",
+   "title": "Not on a live metric (measured by P4 into reports/*.json)",
+   "gridPos": {
+    "x": 0,
+    "y": 25,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": []
+  },
+  {
+   "id": 19,
+   "type": "text",
+   "title": "Alerts: notifications before vs after",
+   "gridPos": {
+    "x": 0,
+    "y": 26,
+    "w": 12,
+    "h": 5
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "Grafana does not export a notification counter in this stack. Take `alerts.notifications` from `reports/before.json` and `reports/after.json` (P4). Not yet measured."
+   }
+  },
+  {
+   "id": 20,
+   "type": "text",
+   "title": "What we kept (error, slow, high-value, mismatch traces)",
+   "gridPos": {
+    "x": 12,
+    "y": 26,
+    "w": 12,
+    "h": 5
+   },
+   "options": {
+    "mode": "markdown",
+    "content": "Retention per class is not a Prometheus series. Use `traces.interesting_kept / interesting_total` from `reports/after.json` (P4). P2 measured on one replay: error 43/43, slow 28/28, silent_mismatch 44/44, high_value 15/15 (docs/published/p2.md)."
+   }
+  }
+ ]
+}

@@ -18,7 +18,7 @@ Status values: `todo` | `in-progress` | `PR open` | `merged`.
 | P2 | A | pr-open | (see PR) | #7, #8, #9 |
 | P3 | A | pr-open | (see PR) | - |
 | P4 | A | todo | - | - |
-| P5 | B | todo | - | - |
+| P5 | B | PR open | see PR | #16, #17 |
 | P6 | A | todo | - | - |
 | P7 | B | todo | - | - |
 | P8 | A | todo | - | - |
@@ -63,4 +63,12 @@ Done: metrics, logs and traces paths in `config.alloy`, `make validate` fixed. F
 
 8 rules in `Fintech-Symptoms`, legacy folder deleted, recording rules added. Fault time-to-fire NOT measured; see `docs/published/p3.md`.
 
-(P4..P10 sections are added by their owners.)
+### P5: Grafana dashboards  [PR open]
+- Delivered: `telemetry/grafana/dashboards/{cost-of-noise,service-health,incident-triage}.json` (uids as in contracts s9).
+- Verified: all 3 provision in Grafana; every Prometheus panel query returns data on the live stack (series-saved % is intentionally empty until `before_series` is set); Loki WARN/ERROR and Tempo `{status=error}` queries return results. Screenshots and exemplar click-through NOT checked.
+- Published facts: variables `before_series`, `price_per_gb_logs`, `price_per_gb_traces`, `price_per_1k_series` default 0 (assumptions, not prices). Latency panels use `traces_span_metrics_duration_milliseconds_bucket` with exemplars. Fault mode shown only as an annotation.
+- Deviations / [?] resolved: alert-notifications and traces-kept panels are text pointers to `reports/*.json` (no live metric exists). Series AFTER is Prometheus head series (includes self metrics).
+- Next phase must know: after P4 merges, set `before_series` from `reports/before.json`. P9 needs screenshots.
+- contract-change requests open: none.
+
+(P4, P6..P10 sections are added by their owners.)
