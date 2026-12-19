@@ -13,7 +13,7 @@ Status values: `todo` | `in-progress` | `PR open` | `merged`.
 ## Status board
 | Phase | Owner | Status | PR | Issues |
 |---|---|---|---|---|
-| P0 | A | in-progress | - | - |
+| P0 | A | merged | #30 | closes #1, #2; #3 awaits bytekandy's contracts approval |
 | P1 | A | todo | - | - |
 | P2 | B | todo | - | - |
 | P3 | A | todo | - | - |
@@ -39,8 +39,12 @@ Template:
 - contract-change requests open: <issue links or none>
 ```
 
-### P0: Scaffold, compose wiring, contracts  [in-progress]
-- Delivered: legacy Alloy snapshot, Makefile, dashboard provider, testdata datasource, layout, phase plans, AGENTS.md, frozen contracts (see git log)
-- Next phase must know: contracts are frozen once P0 merges.
+### P0: Scaffold, compose wiring, contracts  [merged]
+- Delivered: `docker-compose.yml` + `.env.example` wiring (`ALLOY_CONFIG`, `TELEMETRY_PROFILE`, `TRAFFIC_SEED`, rules/dashboards mounts, Alloy `GOMEMLIMIT=200MiB`), `telemetry/alloy/config.legacy.alloy` (identical copy), `Makefile`, dashboard provider, `testdata` datasource, layout dirs, phase plans, `AGENTS.md`, frozen `docs/contracts.md`, this file.
+- Verified: `make before` -> Alloy runs `config.legacy.alloy`, services get `TELEMETRY_PROFILE=legacy`; `make after` -> `config.alloy`, `optimized`; all 10 containers up, UI 8080 / Prometheus 9090 / Grafana 3000 / Alloy ready all OK; `make replay` ran all 4 faults; Grafana lists uid `testdata` (`grafana-testdata-datasource`); rules and dashboards mounts visible in the containers.
+- Published facts: compose uses fixed `container_name`, so **always run through `make`** (pins `COMPOSE_PROJECT_NAME=cost-of-noise`). Plain `docker compose` from another folder name conflicts. `make reset CONFIRM=yes` deletes this project's volumes (use before a clean measurement, since Prometheus data survives a profile switch). `TRAFFIC_SEED` is passed as an empty string when unset: treat empty as unset. Docker Desktop here has about 4 GB; the whole stack ran fine.
+- Deviations / [?] resolved: `testdata` datasource id works on Grafana 11.4.0. `make validate` (alloy fmt/validate, promtool) was not run: P2 owns `config.alloy`. `alloy validate` availability on v1.5.1 still unchecked.
+- Next phase must know: contracts are frozen once P0 merges; changes only via a `contract-change` comment. An Alloy/Grafana image bump needs a `contract-change` on the P0 issue (kairx applies it).
+- contract-change requests open: none. Issue #3 stays open until bytekandy approves `docs/contracts.md`.
 
 (P1..P10 sections are added by their owners.)
