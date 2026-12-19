@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "grafana": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm",
+        "-e", "GRAFANA_URL=http://host.docker.internal:3000",
+        "-e", "GRAFANA_SERVICE_ACCOUNT_TOKEN=<TOKEN>",
+        "mcp/grafana", "-t", "stdio"]
+    }
+  }
+}
