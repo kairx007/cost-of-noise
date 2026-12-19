@@ -24,9 +24,8 @@ after: ## "After" run: optimized services + optimized Alloy pipeline
 replay: ## replay all four faults against the running stack
 	$(COMPOSE) exec traffic-gen python -m services.traffic_gen.runner --replay-faults --duration 15
 
-validate: ## static checks: Alloy fmt + validate, Prometheus rules
-	docker run --rm -v "$(CURDIR)/telemetry/alloy:/etc/alloy:ro" $(ALLOY_IMAGE) fmt --test /etc/alloy/config.alloy
-	docker run --rm -v "$(CURDIR)/telemetry/alloy:/etc/alloy:ro" $(ALLOY_IMAGE) validate /etc/alloy/config.alloy
+validate: ## static checks: Alloy fmt + load check (v1.5.1 has no `alloy validate`), Prometheus rules
+	scripts/validate_alloy.sh telemetry/alloy/config.alloy
 	docker run --rm --entrypoint sh -v "$(CURDIR)/telemetry/prometheus/rules:/rules:ro" $(PROM_IMAGE) \
 	  -c 'ls /rules/*.yml >/dev/null 2>&1 && promtool check rules /rules/*.yml || echo "no recording rules yet"'
 

@@ -1,72 +1,423 @@
-// Deliberately over-instrumented Grafana Alloy config for Track 2 starter kit.
-// Optimize this pipeline: drop high-cardinality labels, filter DEBUG/health noise,
-// and configure metric-first spanmetrics + tail-based trace sampling.
+// Track 2 pipeline: cut telemetry cost without losing the signals needed to diagnose faults.
+// Sections: 1 metrics, 2 logs, 3 traces. See project.md section 2 and docs/published/p2.md.
+
+// ---------------------------------------------------------------------------------------------
+// 1. METRICS: scrape the three services, keep RED + INR series bounded, remote_write to Prometheus
+// ---------------------------------------------------------------------------------------------
 
 prometheus.scrape "fintech_services" {
-  targets = [
-    { "__address__" = "payment-gateway:8011", "service" = "payment-gateway" },
-    { "__address__" = "ledger-service:8012",  "service" = "ledger-service"  },
-    { "__address__" = "fraud-check:8013",     "service" = "fraud-check"     },
-  ]
-  scrape_interval = "10s"
-  forward_to      = [prometheus.relabel.passthrough.receiver]
+	targets = [
+		{"__address__" = "payment-gateway:8011", "service" = "payment-gateway"},
+		{"__address__" = "ledger-service:8012", "service" = "ledger-service"},
+		{"__address__" = "fraud-check:8013", "service" = "fraud-check"},
+	]
+	scrape_interval = "10s"
+
+	// The apps already expose a `service` label. Without this, Prometheus keeps the target's label and
+	// renames the app's to `exported_service`, adding a duplicate label to every series.
+	honor_labels = true
+
+	// Guardrails against a cardinality regression. Normal load is a few hundred samples per target, so
+	// these are about 10x headroom: a runaway label then fails the scrape loudly (up == 0, and the
+	// pipeline-health alert fires) instead of silently growing the bill.
+	sample_limit             = 5000
+	label_limit              = 20
+	label_value_length_limit = 100
+
+	forward_to = [prometheus.relabel.clean.receiver]
 }
 
-prometheus.relabel "passthrough" {
-  // Currently forwards ALL unbounded labels (user_id, tx_id, request_id, instance_ip).
-  forward_to = [prometheus.remote_write.local.receiver]
+prometheus.relabel "clean" {
+	// prometheus_client writes a `<name>_created` series (a timestamp) for every counter and histogram
+	// child. Nothing uses them and they roughly double the series count.
+	rule {
+		source_labels = ["__name__"]
+		regex         = ".+_created"
+		action        = "drop"
+	}
+
+	// Backstop for a source regression (the services no longer emit these labels since Phase 1).
+	//
+	// instance_ip is the container hostname: constant per service, so stripping it cannot make two
+	// series collide.
+	rule {
+		regex  = "instance_ip"
+		action = "labeldrop"
+	}
+
+	// user_id, tx_id and request_id are different on (almost) every request. Stripping them would merge
+	// thousands of series into one label set; Prometheus then rejects the duplicates ("duplicate sample
+	// for timestamp") and the surviving values are meaningless. So refuse those series instead of
+	// storing wrong numbers: fail closed. RED stays exact because it is also derived from spans.
+	rule {
+		source_labels = ["user_id"]
+		regex         = ".+"
+		action        = "drop"
+	}
+
+	rule {
+		source_labels = ["tx_id"]
+		regex         = ".+"
+		action        = "drop"
+	}
+
+	rule {
+		source_labels = ["request_id"]
+		regex         = ".+"
+		action        = "drop"
+	}
+
+	forward_to = [prometheus.remote_write.local.receiver]
 }
 
-prometheus.remote_write "local" {
-  endpoint {
-    url = "http://prometheus:9090/api/v1/write"
-  }
-}
+// ---------------------------------------------------------------------------------------------
+// OTLP intake (traces and logs from the services). One memory limiter protects Alloy itself.
+// ---------------------------------------------------------------------------------------------
 
 otelcol.receiver.otlp "default" {
-  grpc {
-    endpoint = "0.0.0.0:4317"
-  }
-  http {
-    endpoint = "0.0.0.0:4318"
-  }
-  output {
-    traces = [otelcol.processor.batch.default.input]
-    logs   = [otelcol.processor.batch.default.input]
-  }
+	grpc {
+		endpoint = "0.0.0.0:4317"
+	}
+
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		traces = [otelcol.processor.memory_limiter.default.input]
+		logs   = [otelcol.processor.memory_limiter.default.input]
+	}
 }
 
-otelcol.processor.batch "default" {
-  send_batch_size = 512
-  timeout         = "2s"
-  output {
-    // Currently sends 100% of traces (including /health and routine healthy calls) to Tempo.
-    traces = [otelcol.exporter.otlp.tempo.input]
-    // Currently ships 100% of DEBUG heartbeats and unredacted payload logs to Loki.
-    logs   = [otelcol.exporter.loki.default.input]
-  }
+otelcol.processor.memory_limiter "default" {
+	check_interval         = "1s"
+	limit_percentage       = 80
+	spike_limit_percentage = 25
+
+	output {
+		traces = [otelcol.processor.filter.traces.input]
+		logs   = [otelcol.processor.filter.logs.input, otelcol.exporter.loki.gross.input]
+	}
 }
 
-otelcol.exporter.otlp "tempo" {
-  client {
-    endpoint = "tempo:4317"
-    tls {
-      insecure = true
-    }
-  }
+// ---------------------------------------------------------------------------------------------
+// 2. LOGS: drop noise, redact PII, keep WARN/ERROR and the SILENT_SETTLEMENT_MISMATCH audit line
+// ---------------------------------------------------------------------------------------------
+
+// Gross branch: everything the services emit, converted exactly as the legacy pipeline converted it,
+// only counted and then discarded. This is the live "before" volume (what would have been stored),
+// so the savings dashboard needs no second stack.
+otelcol.exporter.loki "gross" {
+	forward_to = [loki.process.gross.receiver]
 }
 
-otelcol.exporter.loki "default" {
-  forward_to = [loki.process.passthrough.receiver]
+loki.process "gross" {
+	stage.metrics {
+		metric.counter {
+			name              = "gross_log_bytes_total"
+			description       = "Bytes of log lines emitted by the services (before filtering)"
+			action            = "add"
+			match_all         = true
+			count_entry_bytes = true
+		}
+
+		metric.counter {
+			name        = "gross_log_lines_total"
+			description = "Log lines emitted by the services (before filtering)"
+			action      = "inc"
+			match_all   = true
+		}
+	}
+
+	forward_to = []
 }
 
-loki.process "passthrough" {
-  // Add stage.drop / stage.replace rules here to cut noisy DEBUG logs and redact PII.
-  forward_to = [loki.write.default.receiver]
+// Net branch.
+// Health probes are noise at any log level, so they are dropped explicitly rather than relying on
+// the probe being logged at DEBUG.
+otelcol.processor.filter "logs" {
+	error_mode = "ignore"
+
+	logs {
+		log_record = ["IsMatch(body, \"health_probe\")"]
+	}
+
+	output {
+		logs = [otelcol.processor.transform.logs.input]
+	}
+}
+
+otelcol.processor.transform "logs" {
+	error_mode = "ignore"
+
+	log_statements {
+		context    = "log"
+		statements = [
+			// PII: customer emails and card last-4 appear in DEBUG logs (request_headers_parsed).
+			"replace_pattern(body, \"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}\", \"<email:redacted>\")",
+			"replace_pattern(body, \"card_last4=[0-9]{4}\", \"card_last4=****\")",
+			// Every line carries its source file, function and line number, which nobody queries in Loki.
+			"delete_key(attributes, \"code.filepath\")",
+			"delete_key(attributes, \"code.function\")",
+			"delete_key(attributes, \"code.lineno\")",
+		]
+	}
+
+	output {
+		logs = [otelcol.processor.batch.logs.input]
+	}
+}
+
+otelcol.processor.batch "logs" {
+	send_batch_size = 512
+	timeout         = "2s"
+
+	output {
+		logs = [otelcol.exporter.loki.net.input]
+	}
+}
+
+otelcol.exporter.loki "net" {
+	forward_to = [loki.process.net.receiver]
+}
+
+loki.process "net" {
+	// Defense in depth for PII. The transform above should already have redacted everything, so this
+	// counter should stay at 0; a non-zero value means a redaction rule stopped matching.
+	stage.match {
+		selector = "{exporter=\"OTLP\"} |~ \"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}|card_last4=[0-9]{4}\""
+
+		stage.metrics {
+			metric.counter {
+				name        = "pii_backstop_hits_total"
+				description = "Log lines that still contained PII after the first redaction layer"
+				action      = "inc"
+				match_all   = true
+			}
+		}
+	}
+
+	stage.replace {
+		expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
+		replace    = "<email:redacted>"
+	}
+
+	stage.replace {
+		expression = "card_last4=([0-9]{4})"
+		replace    = "****"
+	}
+
+	// DEBUG heartbeats and request tracing are the bulk of the volume. WARN, ERROR and the
+	// SILENT_SETTLEMENT_MISMATCH audit line (ERROR) are never DEBUG, so they are never dropped here.
+	stage.match {
+		selector            = "{level=\"DEBUG\"}"
+		action              = "drop"
+		drop_counter_reason = "debug_noise"
+	}
+
+	// Net volume: what is actually sent to Loki (compare gross_log_bytes_total).
+	stage.metrics {
+		metric.counter {
+			name              = "net_log_bytes_total"
+			description       = "Bytes of log lines sent to Loki"
+			action            = "add"
+			match_all         = true
+			count_entry_bytes = true
+		}
+
+		metric.counter {
+			name        = "net_log_lines_total"
+			description = "Log lines sent to Loki"
+			action      = "inc"
+			match_all   = true
+		}
+	}
+
+	forward_to = [loki.write.default.receiver]
 }
 
 loki.write "default" {
-  endpoint {
-    url = "http://loki:3100/loki/api/v1/push"
-  }
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3. TRACES: filter noise, derive RED metrics from everything left, then keep what matters
+// ---------------------------------------------------------------------------------------------
+
+// Order matters. Probe spans are removed first so they cannot pollute RED metrics or sampling
+// decisions. Span metrics are computed next, on every remaining span, so rate, errors and latency
+// stay exact however hard the sampler cuts. Only then does tail sampling decide what to store.
+otelcol.processor.filter "traces" {
+	error_mode = "ignore"
+
+	traces {
+		span = [
+			// Server spans for the liveness probe and for Prometheus scrapes (and their ASGI children).
+			"attributes[\"http.target\"] == \"/health\"",
+			"IsMatch(name, \"^(GET|POST) /(health|metrics)\")",
+			// Internal ASGI 'http send' / 'http receive' child spans: no information, 2-3 per request.
+			"kind == SPAN_KIND_INTERNAL and IsMatch(name, \" http (send|receive)$\")",
+		]
+	}
+
+	output {
+		traces = [otelcol.processor.transform.traces.input]
+	}
+}
+
+// The tail sampler's numeric_attribute policy only reads integer attributes in this Alloy version, and
+// fintech.amount_inr is a float, so it silently never matched (measured: 4 of 40 kept, which is just the
+// 10% baseline; the same amount as an int was kept 40 of 40). Flag high-value spans as a boolean instead.
+otelcol.processor.transform "traces" {
+	error_mode = "ignore"
+
+	trace_statements {
+		context    = "span"
+		statements = [
+			"set(attributes[\"fintech.high_value\"], true) where attributes[\"fintech.amount_inr\"] >= 5000",
+		]
+	}
+
+	output {
+		traces = [otelcol.connector.spanmetrics.default.input, otelcol.processor.tail_sampling.default.input]
+	}
+}
+
+otelcol.connector.spanmetrics "default" {
+	// Flush every 10 s (default 60 s) so short faults show up in rate() windows of 1-2 minutes.
+	metrics_flush_interval = "10s"
+
+	histogram {
+		explicit {
+			// 800ms is the SLO threshold, so it is an explicit bucket edge.
+			buckets = ["10ms", "25ms", "50ms", "100ms", "250ms", "500ms", "800ms", "1s", "2500ms", "5s"]
+		}
+	}
+
+	// Bounded dimensions only. Never tx_id, user_id or trace_id here.
+	dimension {
+		name = "http.route"
+	}
+
+	dimension {
+		name = "http.status_code"
+	}
+
+	dimension {
+		name = "fintech.corridor"
+	}
+
+	dimension {
+		name = "fintech.merchant_tier"
+	}
+
+	// Attach a trace id to histogram buckets so a latency spike on a dashboard links to a real trace.
+	exemplars {
+		enabled = true
+	}
+
+	output {
+		metrics = [otelcol.exporter.prometheus.spanmetrics.input]
+	}
+}
+
+otelcol.exporter.prometheus "spanmetrics" {
+	forward_to = [prometheus.remote_write.local.receiver]
+}
+
+// Keep a trace if ANY policy matches. The probabilistic policy is last so it cannot pre-empt the others.
+// Single Alloy instance: every span of a trace must reach the same sampler (scaling out would need a
+// load-balancing exporter keyed by trace id).
+otelcol.processor.tail_sampling "default" {
+	// Longer than the slowest trace (fraud timeout 1.5 s, slow settlement up to 2.2 s).
+	decision_wait = "5s"
+	num_traces    = 5000
+
+	policy {
+		name = "errors"
+		type = "status_code"
+
+		status_code {
+			status_codes = ["ERROR"]
+		}
+	}
+
+	policy {
+		name = "slow"
+		type = "latency"
+
+		latency {
+			threshold_ms = 800
+		}
+	}
+
+	policy {
+		name = "high_value"
+		type = "boolean_attribute"
+
+		boolean_attribute {
+			key   = "fintech.high_value"
+			value = true
+		}
+	}
+
+	policy {
+		name = "silent_mismatch"
+		type = "boolean_attribute"
+
+		boolean_attribute {
+			key   = "fintech.silent_mismatch"
+			value = true
+		}
+	}
+
+	policy {
+		name = "ledger_mismatch"
+		type = "boolean_attribute"
+
+		boolean_attribute {
+			key   = "fintech.ledger_mismatch"
+			value = true
+		}
+	}
+
+	policy {
+		name = "baseline"
+		type = "probabilistic"
+
+		probabilistic {
+			sampling_percentage = 10
+		}
+	}
+
+	output {
+		traces = [otelcol.processor.batch.traces.input]
+	}
+}
+
+otelcol.processor.batch "traces" {
+	send_batch_size = 512
+	timeout         = "2s"
+
+	output {
+		traces = [otelcol.exporter.otlp.tempo.input]
+	}
+}
+
+otelcol.exporter.otlp "tempo" {
+	client {
+		endpoint = "tempo:4317"
+
+		tls {
+			insecure = true
+		}
+	}
+}
+
+prometheus.remote_write "local" {
+	endpoint {
+		url = "http://prometheus:9090/api/v1/write"
+	}
 }

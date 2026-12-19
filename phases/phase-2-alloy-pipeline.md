@@ -1,6 +1,6 @@
 # Phase 2: Alloy pipeline (metrics, logs, traces)
 
-**Owner:** B | **Priority:** must | **Time box:** 90 min | **Depends on:** P0 | **Unblocks:** P4, P5, P7, I1
+**Owner:** A (kairx), reassigned from B | **Priority:** must | **Time box:** 90 min | **Depends on:** P0 | **Unblocks:** P4, P5, P7, I1
 
 ## Goal
 One file, `telemetry/alloy/config.alloy`, that cuts noise on all three signals and keeps everything needed to diagnose the four faults.
