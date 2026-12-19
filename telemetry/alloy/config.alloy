@@ -1,72 +1,105 @@
-// Deliberately over-instrumented Grafana Alloy config for Track 2 starter kit.
-// Optimize this pipeline: drop high-cardinality labels, filter DEBUG/health noise,
-// and configure metric-first spanmetrics + tail-based trace sampling.
+// Track 2 pipeline: cut telemetry cost without losing the signals needed to diagnose faults.
+// Sections: 1 metrics, 2 logs, 3 traces. See project.md section 2 and docs/published/p2.md.
+
+// ---------------------------------------------------------------------------------------------
+// 1. METRICS: scrape the three services, keep RED + INR series bounded, remote_write to Prometheus
+// ---------------------------------------------------------------------------------------------
 
 prometheus.scrape "fintech_services" {
-  targets = [
-    { "__address__" = "payment-gateway:8011", "service" = "payment-gateway" },
-    { "__address__" = "ledger-service:8012",  "service" = "ledger-service"  },
-    { "__address__" = "fraud-check:8013",     "service" = "fraud-check"     },
-  ]
-  scrape_interval = "10s"
-  forward_to      = [prometheus.relabel.passthrough.receiver]
+	targets = [
+		{"__address__" = "payment-gateway:8011", "service" = "payment-gateway"},
+		{"__address__" = "ledger-service:8012", "service" = "ledger-service"},
+		{"__address__" = "fraud-check:8013", "service" = "fraud-check"},
+	]
+	scrape_interval = "10s"
+
+	// The apps already expose a `service` label. Without this, Prometheus keeps the target's label and
+	// renames the app's to `exported_service`, adding a duplicate label to every series.
+	honor_labels = true
+
+	// Guardrails against a cardinality regression. Normal load is a few hundred samples per target, so
+	// these are about 10x headroom: a runaway label then fails the scrape loudly (up == 0, and the
+	// pipeline-health alert fires) instead of silently growing the bill.
+	sample_limit             = 5000
+	label_limit              = 20
+	label_value_length_limit = 100
+
+	forward_to = [prometheus.relabel.clean.receiver]
 }
 
-prometheus.relabel "passthrough" {
-  // Currently forwards ALL unbounded labels (user_id, tx_id, request_id, instance_ip).
-  forward_to = [prometheus.remote_write.local.receiver]
+prometheus.relabel "clean" {
+	// prometheus_client writes a `<name>_created` series (a timestamp) for every counter and histogram
+	// child. Nothing uses them and they roughly double the series count.
+	rule {
+		source_labels = ["__name__"]
+		regex         = ".+_created"
+		action        = "drop"
+	}
+
+	// Backstop: the services no longer emit these labels (Phase 1), but a future regression must not
+	// be able to explode cardinality again.
+	rule {
+		regex  = "user_id|tx_id|request_id|instance_ip"
+		action = "labeldrop"
+	}
+
+	forward_to = [prometheus.remote_write.local.receiver]
 }
 
 prometheus.remote_write "local" {
-  endpoint {
-    url = "http://prometheus:9090/api/v1/write"
-  }
+	endpoint {
+		url = "http://prometheus:9090/api/v1/write"
+	}
 }
 
 otelcol.receiver.otlp "default" {
-  grpc {
-    endpoint = "0.0.0.0:4317"
-  }
-  http {
-    endpoint = "0.0.0.0:4318"
-  }
-  output {
-    traces = [otelcol.processor.batch.default.input]
-    logs   = [otelcol.processor.batch.default.input]
-  }
+	grpc {
+		endpoint = "0.0.0.0:4317"
+	}
+
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		traces = [otelcol.processor.batch.default.input]
+		logs   = [otelcol.processor.batch.default.input]
+	}
 }
 
 otelcol.processor.batch "default" {
-  send_batch_size = 512
-  timeout         = "2s"
-  output {
-    // Currently sends 100% of traces (including /health and routine healthy calls) to Tempo.
-    traces = [otelcol.exporter.otlp.tempo.input]
-    // Currently ships 100% of DEBUG heartbeats and unredacted payload logs to Loki.
-    logs   = [otelcol.exporter.loki.default.input]
-  }
+	send_batch_size = 512
+	timeout         = "2s"
+
+	output {
+		// Currently sends 100% of traces (including /health and routine healthy calls) to Tempo.
+		traces = [otelcol.exporter.otlp.tempo.input]
+		// Currently ships 100% of DEBUG heartbeats and unredacted payload logs to Loki.
+		logs = [otelcol.exporter.loki.default.input]
+	}
 }
 
 otelcol.exporter.otlp "tempo" {
-  client {
-    endpoint = "tempo:4317"
-    tls {
-      insecure = true
-    }
-  }
+	client {
+		endpoint = "tempo:4317"
+
+		tls {
+			insecure = true
+		}
+	}
 }
 
 otelcol.exporter.loki "default" {
-  forward_to = [loki.process.passthrough.receiver]
+	forward_to = [loki.process.passthrough.receiver]
 }
 
 loki.process "passthrough" {
-  // Add stage.drop / stage.replace rules here to cut noisy DEBUG logs and redact PII.
-  forward_to = [loki.write.default.receiver]
+	// Add stage.drop / stage.replace rules here to cut noisy DEBUG logs and redact PII.
+	forward_to = [loki.write.default.receiver]
 }
 
 loki.write "default" {
-  endpoint {
-    url = "http://loki:3100/loki/api/v1/push"
-  }
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
 }
