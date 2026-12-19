@@ -15,10 +15,14 @@ from opentelemetry import trace
 from pydantic import BaseModel, Field
 
 from services.common.telemetry import (
+    CORRIDORS,
     FINTECH_ACTIVE_FAULT_GAUGE,
-    FINTECH_SILENT_MISMATCH_TOTAL,
+    MERCHANT_TIERS,
     emit_noisy_request_logs,
+    preinit_metrics,
     record_high_cardinality_metric,
+    record_settlement,
+    record_silent_mismatch,
     setup_telemetry,
     start_debug_heartbeat,
 )
@@ -57,6 +61,17 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Fintech Payment Gateway", version="1.0.0", lifespan=lifespan)
 log = setup_telemetry(app, SERVICE_NAME)
+
+# Create the known series at 0 so the first 503 / first mismatch is visible to rate() (optimized only).
+preinit_metrics(
+    service=SERVICE_NAME,
+    endpoint="/pay",
+    status_codes=(200, 502, 503, 504),
+    corridors=CORRIDORS,
+    merchant_tiers=MERCHANT_TIERS,
+    mismatch=True,
+    business=True,
+)
 
 
 @app.get("/health")
@@ -140,9 +155,7 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                     span.set_attribute("fintech.silent_mismatch", True)
                     span.set_attribute("fintech.charged_inr", req.amount_inr)
                     span.set_attribute("fintech.settled_inr", settled_amount)
-                    FINTECH_SILENT_MISMATCH_TOTAL.labels(
-                        service=SERVICE_NAME, corridor=req.corridor
-                    ).inc()
+                    record_silent_mismatch(service=SERVICE_NAME, corridor=req.corridor)
                     log.error(
                         "SILENT_SETTLEMENT_MISMATCH tx_id=%s charged_inr=%.2f settled_inr=%.2f status=200",
                         tx_id,
@@ -164,6 +177,12 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                     status_code = 503
                     raise HTTPException(status_code=503, detail="ledger post failed")
 
+                record_settlement(
+                    service=SERVICE_NAME,
+                    corridor=req.corridor,
+                    merchant_tier=req.merchant_tier,
+                    settled_inr=settled_amount,
+                )
                 log.info(
                     "payment_completed tx_id=%s corridor=%s charged_inr=%.2f settled_inr=%.2f",
                     tx_id,
@@ -196,4 +215,5 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                 duration_s=time.perf_counter() - t0,
                 amount_inr=req.amount_inr,
                 merchant_tier=req.merchant_tier,
+                corridor=req.corridor,
             )

@@ -34,6 +34,8 @@ from prometheus_client import (
 
 PROFILES = ("legacy", "optimized")
 NA = "na"  # value for a dimension a service does not know (see docs/contracts.md section 2)
+CORRIDORS = ("upi_collect", "upi_qr", "imps", "card_3ds")
+MERCHANT_TIERS = ("retail", "enterprise", "smb")
 
 
 def resolve_profile(raw: str | None) -> str:
@@ -64,6 +66,7 @@ class Metrics:
     requests_total: Counter
     request_duration: Histogram
     payment_volume_inr: Counter
+    payment_settled_inr: Counter
     silent_mismatch_total: Counter
     active_fault_gauge: Gauge
 
@@ -103,6 +106,12 @@ def build_metrics(profile: str, registry: CollectorRegistry = REGISTRY) -> Metri
             volume_labels,
             registry=registry,
         ),
+        payment_settled_inr=Counter(
+            "fintech_payment_settled_inr_total",
+            "INR actually settled by the ledger (compare with fintech_payment_volume_inr_total)",
+            ["service", "corridor", "merchant_tier"],
+            registry=registry,
+        ),
         silent_mismatch_total=Counter(
             "fintech_silent_settlement_mismatch_total",
             "Silent HTTP 200 settlement mismatches between charged amount and ledger amount",
@@ -123,6 +132,7 @@ METRICS = build_metrics(PROFILE)
 # Backwards-compatible names used by the service modules.
 FINTECH_REQUESTS_TOTAL = METRICS.requests_total
 FINTECH_PAYMENT_VOLUME_INR = METRICS.payment_volume_inr
+FINTECH_PAYMENT_SETTLED_INR = METRICS.payment_settled_inr
 FINTECH_REQUEST_DURATION_SECONDS = METRICS.request_duration
 FINTECH_SILENT_MISMATCH_TOTAL = METRICS.silent_mismatch_total
 FINTECH_ACTIVE_FAULT_GAUGE = METRICS.active_fault_gauge
@@ -232,6 +242,92 @@ def status_class(status_code: int) -> str:
     return f"{status_code // 100}xx"
 
 
+def bounded(value: str, allowed: tuple[str, ...]) -> str:
+    """Map a free-form request value onto a closed set, so a label can never be unbounded.
+
+    corridor and merchant_tier arrive in the request body. Used raw as labels, a client sending a
+    new value per request would recreate the cardinality explosion through the "bounded" labels.
+    Anything outside the contract's value set becomes ``na``.
+    """
+    return value if value in allowed else NA
+
+
+def _dims(corridor: str, merchant_tier: str, m: Metrics) -> tuple[str, str]:
+    """legacy keeps the raw values (original behaviour); optimized bounds them."""
+    if m.profile == "legacy":
+        return corridor, merchant_tier
+    return bounded(corridor, CORRIDORS), bounded(merchant_tier, MERCHANT_TIERS)
+
+
+def record_settlement(
+    *,
+    service: str,
+    corridor: str,
+    merchant_tier: str,
+    settled_inr: float,
+    metrics: Metrics | None = None,
+) -> None:
+    """Count INR the ledger actually settled. Call only for a successful payment.
+
+    With fintech_payment_volume_inr_total{status="ok"} this gives a settled/charged ratio that
+    detects a silent HTTP 200 mismatch even if the dedicated mismatch counter is wrong or missing.
+    """
+    m = metrics or METRICS
+    corridor, merchant_tier = _dims(corridor, merchant_tier, m)
+    m.payment_settled_inr.labels(service=service, corridor=corridor, merchant_tier=merchant_tier).inc(
+        settled_inr
+    )
+
+
+def record_silent_mismatch(*, service: str, corridor: str, metrics: Metrics | None = None) -> None:
+    m = metrics or METRICS
+    corridor, _ = _dims(corridor, NA, m)
+    m.silent_mismatch_total.labels(service=service, corridor=corridor).inc()
+
+
+def preinit_metrics(
+    *,
+    service: str,
+    endpoint: str,
+    status_codes: tuple[int, ...],
+    corridors: tuple[str, ...] = (NA,),
+    merchant_tiers: tuple[str, ...] = (NA,),
+    mismatch: bool = False,
+    business: bool = False,
+    metrics: Metrics | None = None,
+) -> None:
+    """Create known series at 0 so Prometheus sees the first real increment.
+
+    A counter child that first appears with value 1 has no earlier sample, so rate()/increase()
+    over a window cannot see the 0 -> 1 step and the first event is invisible to alerts. Creating
+    the series at 0 at startup closes that gap. Only done for ``optimized``: the legacy label set
+    is unbounded and cannot be enumerated, and "lazy series" is one of the original traps that the
+    "before" run is meant to show.
+    """
+    m = metrics or METRICS
+    if m.profile == "legacy":
+        return
+    for code in status_codes:
+        for corridor in corridors:
+            for tier in merchant_tiers:
+                m.requests_total.labels(
+                    service=service,
+                    endpoint=endpoint,
+                    status_code=str(code),
+                    status_class=status_class(code),
+                    corridor=corridor,
+                    merchant_tier=tier,
+                )
+    if business:
+        for corridor in corridors:
+            for tier in merchant_tiers:
+                m.payment_volume_inr.labels(service=service, status="ok", corridor=corridor, merchant_tier=tier)
+                m.payment_settled_inr.labels(service=service, corridor=corridor, merchant_tier=tier)
+    if mismatch:
+        for corridor in corridors:
+            m.silent_mismatch_total.labels(service=service, corridor=corridor)
+
+
 def status_bucket(status_code: int) -> str:
     """Coarse outcome used by the duration histogram and the INR volume counter."""
     return "error" if status_code >= 500 else ("client_err" if status_code >= 400 else "ok")
@@ -260,6 +356,7 @@ def record_high_cardinality_metric(
     """
     m = metrics or METRICS
     bucket = status_bucket(status_code)
+    corridor, merchant_tier = _dims(corridor, merchant_tier, m)
 
     if m.profile == "legacy":
         m.requests_total.labels(
