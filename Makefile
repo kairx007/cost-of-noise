@@ -1,4 +1,8 @@
 # Track 2: Cost of Noise. Common tasks. See docs/contracts.md for the profile and config names.
+# docker-compose.yml uses fixed container_name values, so every make target must use ONE project name
+# or a second invocation fails with "container name already in use".
+COMPOSE_PROJECT_NAME ?= cost-of-noise
+export COMPOSE_PROJECT_NAME
 COMPOSE ?= docker compose
 ALLOY_IMAGE ?= grafana/alloy:v1.5.1
 PROM_IMAGE ?= prom/prometheus:v3.0.1
