@@ -1,0 +1,39 @@
+{
+  "label": "after",
+  "profile": "optimized",
+  "window_seconds": 90,
+  "workload": {
+    "requests": 59,
+    "seed": null,
+    "total_inr_ok": 140795.32,
+    "prom_inr_ok": 97423.96
+  },
+  "metrics": {
+    "head_series": 7723.0,
+    "series_requests_total": 54.0,
+    "series_volume_inr": 24.0,
+    "samples_per_s": 77.03
+  },
+  "logs": {
+    "bytes": 112182.0,
+    "lines": 207.0,
+    "debug_lines": 0,
+    "pii_matches": 0
+  },
+  "traces": {
+    "spans_received_per_s": 5.18,
+    "spans_exported_per_s": 2.75,
+    "interesting_total": 24,
+    "interesting_kept": 24
+  },
+  "alerts": {
+    "notifications": null
+  },
+  "invariants": {
+    "inr_exact": false,
+    "interesting_traces_100pct": true,
+    "pii_zero": true,
+    "audit_complete": null
+  },
+  "notes": "Fields are null when not measurable without restarting the stack. 'before' logs/spans are the gross counters of the same run."
+}
