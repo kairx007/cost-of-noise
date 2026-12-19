@@ -2,7 +2,7 @@
 
 This is a hackathon prototype (Track 2, "The Cost of Noise"). Two people, each with an AI agent, work in parallel.
 
-1. Read `phases/README.md`, then `docs/contracts.md`, then **only your phase file** in `phases/`.
+1. Read `docs/published/TRACK.md` first (status, handoffs, published facts), then **only your phase file** in `phases/`. Open `phases/README.md` and `docs/contracts.md` only for the parts they are cited for. Update your own row and section in `TRACK.md` in your PR.
 2. **Edit only the files your phase owns** (listed in your phase file and in the ownership map in `phases/README.md`).
    Never edit another phase's files. If you need a change there, comment on that phase's GitHub issue with the label `contract-change`.
 3. Names, labels, metric names, span attributes, env vars, ports and file paths are fixed in `docs/contracts.md`. Do not invent alternatives.
