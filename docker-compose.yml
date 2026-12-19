@@ -7,13 +7,16 @@ services:
       - run
       - --server.http.listen-addr=0.0.0.0:12345
       - --storage.path=/var/lib/alloy/data
-      - /etc/alloy/config.alloy
+      - /etc/alloy/${ALLOY_CONFIG:-config.alloy}
     volumes:
       - ./telemetry/alloy:/etc/alloy
     ports:
       - "4317:4317"
       - "4318:4318"
       - "12345:12345"
+    environment:
+      # Keep the Go heap below mem_limit so tail sampling cannot OOM-kill Alloy.
+      GOMEMLIMIT: 200MiB
     mem_limit: 256m
     depends_on:
       - prometheus
@@ -32,6 +35,7 @@ services:
       - --enable-feature=exemplar-storage
     volumes:
       - ./telemetry/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./telemetry/prometheus/rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
     ports:
       - "9090:9090"
@@ -82,6 +86,7 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./telemetry/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./telemetry/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports:
       - "3000:3000"
@@ -101,6 +106,7 @@ services:
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
       HEARTBEAT_INTERVAL_S: ${HEARTBEAT_INTERVAL_S:-2.0}
+      TELEMETRY_PROFILE: ${TELEMETRY_PROFILE:-optimized}
     ports:
       - "8012:8012"
     mem_limit: 192m
@@ -117,6 +123,7 @@ services:
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
       HEARTBEAT_INTERVAL_S: ${HEARTBEAT_INTERVAL_S:-2.0}
+      TELEMETRY_PROFILE: ${TELEMETRY_PROFILE:-optimized}
     ports:
       - "8013:8013"
     mem_limit: 192m
@@ -136,6 +143,7 @@ services:
       LEDGER_SERVICE_URL: http://ledger-service:8012
       INITIAL_FAULT_MODE: ${INITIAL_FAULT_MODE:-normal}
       HEARTBEAT_INTERVAL_S: ${HEARTBEAT_INTERVAL_S:-2.0}
+      TELEMETRY_PROFILE: ${TELEMETRY_PROFILE:-optimized}
     ports:
       - "8011:8011"
     mem_limit: 192m
@@ -156,6 +164,8 @@ services:
       LEDGER_SERVICE_URL: http://ledger-service:8012
       FRAUD_SERVICE_URL: http://fraud-check:8013
       TRAFFIC_INTERVAL_S: ${TRAFFIC_INTERVAL_S:-0.75}
+      TELEMETRY_PROFILE: ${TELEMETRY_PROFILE:-optimized}
+      TRAFFIC_SEED: ${TRAFFIC_SEED:-}
     mem_limit: 128m
     depends_on:
       - payment-gateway
