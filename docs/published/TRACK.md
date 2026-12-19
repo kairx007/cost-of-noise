@@ -13,8 +13,8 @@ Status values: `todo` | `in-progress` | `PR open` | `merged`.
 ## Status board
 | Phase | Owner | Status | PR | Issues |
 |---|---|---|---|---|
-| P0 | A | merged | #30 | closes #1, #2; #3 awaits bytekandy's contracts approval |
-| P1 | A | todo | - | - |
+| P0 | A | merged | #30 | closed #1, #2, #3 |
+| P1 | A | PR open | #31 | closes #4, #5, #6 |
 | P2 | B | todo | - | - |
 | P3 | A | todo | - | - |
 | P4 | A | todo | - | - |
@@ -45,6 +45,14 @@ Template:
 - Published facts: compose uses fixed `container_name`, so **always run through `make`** (pins `COMPOSE_PROJECT_NAME=cost-of-noise`). Plain `docker compose` from another folder name conflicts. `make reset CONFIRM=yes` deletes this project's volumes (use before a clean measurement, since Prometheus data survives a profile switch). `TRAFFIC_SEED` is passed as an empty string when unset: treat empty as unset. Docker Desktop here has about 4 GB; the whole stack ran fine.
 - Deviations / [?] resolved: `testdata` datasource id works on Grafana 11.4.0. `make validate` (alloy fmt/validate, promtool) was not run: P2 owns `config.alloy`. `alloy validate` availability on v1.5.1 still unchecked.
 - Next phase must know: contracts are frozen once P0 merges; changes only via a `contract-change` comment. An Alloy/Grafana image bump needs a `contract-change` on the P0 issue (kairx applies it).
-- contract-change requests open: none. Issue #3 stays open until bytekandy approves `docs/contracts.md`.
+- contract-change requests open: none. Issue #3 closed: cross-owner review is flexible; contract fixes go through a `contract-change` comment.
 
-(P1..P10 sections are added by their owners.)
+### P1: Instrumentation and metric hygiene  [PR open #31]
+- Delivered: `services/common/telemetry.py` (profile switch, `build_metrics`, bounding, pre-init, settlement helpers), the 3 `app.py` files, `services/traffic_gen/runner.py` (seed + journal), `services/tests/` (conftest + 3 new test files), `docs/published/p1.md` (decision log D1-D13).
+- Verified: `pytest -q` in the py3.12 service image -> 23 passed. `make after`: 0 banned labels in all 3 `/metrics`; 54 request series (also 54 in Prometheus); mismatch counter 0.0 x 4 corridors before any fault; normal mode settled == charged (45,136.30); `silent_mismatch` 12 s: charged +27,201.44 vs settled +2,720.16, counter 0 -> 14, still HTTP 200; `settlement_slow` WARN logged; `make replay` ok.
+- Published facts: label sets and headers in `docs/published/p1.md` s2. `/pay` returns `X-Tx-Id` and `X-Trace-Id` on every outcome. Journal: `docker exec traffic-gen cat /tmp/traffic_journal.jsonl` (lost on container recreate). `TRAFFIC_SEED` empty = unset. Tests run in the py3.12 image (host python 3.15 cannot build pydantic-core).
+- Deviations / [?] resolved: `exclude_spans` exists in `opentelemetry-instrumentation-fastapi==0.50b0`. Added the two correlation headers (not in the phase text, reason in D9). Unknown corridor/tier -> `na` in optimized (D4).
+- Next phase must know: `/health`, `/metrics` and ASGI send/receive spans exist only under `legacy`, so P2 must prove its span filter against legacy services. Apps still emit DEBUG, emails and card last-4 in both profiles. Settled/charged ratio is ~1.0 normally and ~0.1 in a pure mismatch window.
+- contract-change requests open: none.
+
+(P2..P10 sections are added by their owners.)

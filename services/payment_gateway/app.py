@@ -10,15 +10,19 @@ import uuid
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from opentelemetry import trace
 from pydantic import BaseModel, Field
 
 from services.common.telemetry import (
+    CORRIDORS,
     FINTECH_ACTIVE_FAULT_GAUGE,
-    FINTECH_SILENT_MISMATCH_TOTAL,
+    MERCHANT_TIERS,
     emit_noisy_request_logs,
+    preinit_metrics,
     record_high_cardinality_metric,
+    record_settlement,
+    record_silent_mismatch,
     setup_telemetry,
     start_debug_heartbeat,
 )
@@ -58,6 +62,17 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Fintech Payment Gateway", version="1.0.0", lifespan=lifespan)
 log = setup_telemetry(app, SERVICE_NAME)
 
+# Create the known series at 0 so the first 503 / first mismatch is visible to rate() (optimized only).
+preinit_metrics(
+    service=SERVICE_NAME,
+    endpoint="/pay",
+    status_codes=(200, 502, 503, 504),
+    corridors=CORRIDORS,
+    merchant_tiers=MERCHANT_TIERS,
+    mismatch=True,
+    business=True,
+)
+
 
 @app.get("/health")
 def health() -> dict[str, str]:
@@ -78,7 +93,7 @@ def set_fault_mode(body: FaultModeRequest) -> dict[str, str]:
 
 
 @app.post("/pay")
-async def process_payment(req: PayRequest) -> dict[str, object]:
+async def process_payment(req: PayRequest, response: Response) -> dict[str, object]:
     t0 = time.perf_counter()
     tx_id = f"tx_{uuid.uuid4().hex[:12]}"
     req_id = f"req_{uuid.uuid4().hex[:10]}"
@@ -88,8 +103,17 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
     with tracer.start_as_current_span("payment.authorize") as span:
         span.set_attribute("fintech.tx_id", tx_id)
         span.set_attribute("fintech.corridor", req.corridor)
+        span.set_attribute("fintech.merchant_tier", req.merchant_tier)
         span.set_attribute("fintech.amount_inr", req.amount_inr)
         span.set_attribute("fintech.fault_mode", mode)
+
+        # Correlation ids on every outcome (including errors) so a caller can find this exact
+        # payment's trace and logs even when the response body carries no tx_id.
+        correlation = {
+            "X-Tx-Id": tx_id,
+            "X-Trace-Id": format(span.get_span_context().trace_id, "032x"),
+        }
+        response.headers.update(correlation)
 
         emit_noisy_request_logs(
             log,
@@ -131,6 +155,9 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                 if mode == "slow_settlement":
                     delay = random.uniform(1.0, 2.2)
                     span.set_attribute("fintech.settlement_delay_s", round(delay, 3))
+                    log.warning(
+                        "settlement_slow tx_id=%s corridor=%s delay_s=%.3f", tx_id, req.corridor, delay
+                    )
                     await asyncio.sleep(delay)
 
                 settled_amount = req.amount_inr
@@ -140,9 +167,7 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                     span.set_attribute("fintech.silent_mismatch", True)
                     span.set_attribute("fintech.charged_inr", req.amount_inr)
                     span.set_attribute("fintech.settled_inr", settled_amount)
-                    FINTECH_SILENT_MISMATCH_TOTAL.labels(
-                        service=SERVICE_NAME, corridor=req.corridor
-                    ).inc()
+                    record_silent_mismatch(service=SERVICE_NAME, corridor=req.corridor)
                     log.error(
                         "SILENT_SETTLEMENT_MISMATCH tx_id=%s charged_inr=%.2f settled_inr=%.2f status=200",
                         tx_id,
@@ -164,6 +189,12 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                     status_code = 503
                     raise HTTPException(status_code=503, detail="ledger post failed")
 
+                record_settlement(
+                    service=SERVICE_NAME,
+                    corridor=req.corridor,
+                    merchant_tier=req.merchant_tier,
+                    settled_inr=settled_amount,
+                )
                 log.info(
                     "payment_completed tx_id=%s corridor=%s charged_inr=%.2f settled_inr=%.2f",
                     tx_id,
@@ -178,7 +209,8 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                     "settled_inr": settled_amount,
                     "corridor": req.corridor,
                 }
-        except HTTPException:
+        except HTTPException as exc:
+            exc.headers = {**(exc.headers or {}), **correlation}
             raise
         except httpx.HTTPError as exc:
             status_code = 504
@@ -196,4 +228,5 @@ async def process_payment(req: PayRequest) -> dict[str, object]:
                 duration_s=time.perf_counter() - t0,
                 amount_inr=req.amount_inr,
                 merchant_tier=req.merchant_tier,
+                corridor=req.corridor,
             )

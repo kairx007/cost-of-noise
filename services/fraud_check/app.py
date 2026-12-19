@@ -14,6 +14,7 @@ from opentelemetry import trace
 from pydantic import BaseModel
 
 from services.common.telemetry import (
+    preinit_metrics,
     record_high_cardinality_metric,
     setup_telemetry,
     start_debug_heartbeat,
@@ -38,6 +39,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Fintech Fraud Check Service", version="1.0.0", lifespan=lifespan)
 log = setup_telemetry(app, SERVICE_NAME)
+# fraud-check knows neither corridor nor merchant tier (both "na"); it can answer 200 or time out with 504.
+preinit_metrics(service=SERVICE_NAME, endpoint="/fraud/score", status_codes=(200, 504))
 
 
 @app.get("/health")

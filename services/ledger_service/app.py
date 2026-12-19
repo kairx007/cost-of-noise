@@ -13,6 +13,8 @@ from opentelemetry import trace
 from pydantic import BaseModel
 
 from services.common.telemetry import (
+    CORRIDORS,
+    preinit_metrics,
     record_high_cardinality_metric,
     setup_telemetry,
     start_debug_heartbeat,
@@ -39,6 +41,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Fintech Ledger Service", version="1.0.0", lifespan=lifespan)
 log = setup_telemetry(app, SERVICE_NAME)
+preinit_metrics(service=SERVICE_NAME, endpoint="/ledger/record", status_codes=(200,), corridors=CORRIDORS)
 
 
 @app.get("/health")
@@ -89,5 +92,6 @@ def record_entry(entry: LedgerRecord) -> dict[str, object]:
         tx_id=entry.tx_id,
         request_id=req_id,
         duration_s=time.perf_counter() - t0,
+        corridor=entry.corridor,
     )
     return {"recorded": True, "tx_id": entry.tx_id, "mismatch": mismatch}
