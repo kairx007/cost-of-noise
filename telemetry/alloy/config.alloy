@@ -46,11 +46,9 @@ prometheus.relabel "clean" {
 	forward_to = [prometheus.remote_write.local.receiver]
 }
 
-prometheus.remote_write "local" {
-	endpoint {
-		url = "http://prometheus:9090/api/v1/write"
-	}
-}
+// ---------------------------------------------------------------------------------------------
+// OTLP intake (traces and logs from the services). One memory limiter protects Alloy itself.
+// ---------------------------------------------------------------------------------------------
 
 otelcol.receiver.otlp "default" {
 	grpc {
@@ -62,20 +60,174 @@ otelcol.receiver.otlp "default" {
 	}
 
 	output {
-		traces = [otelcol.processor.batch.default.input]
-		logs   = [otelcol.processor.batch.default.input]
+		traces = [otelcol.processor.memory_limiter.default.input]
+		logs   = [otelcol.processor.memory_limiter.default.input]
 	}
 }
 
-otelcol.processor.batch "default" {
+otelcol.processor.memory_limiter "default" {
+	check_interval         = "1s"
+	limit_percentage       = 80
+	spike_limit_percentage = 25
+
+	output {
+		traces = [otelcol.processor.batch.traces.input]
+		logs   = [otelcol.processor.filter.logs.input, otelcol.exporter.loki.gross.input]
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. LOGS: drop noise, redact PII, keep WARN/ERROR and the SILENT_SETTLEMENT_MISMATCH audit line
+// ---------------------------------------------------------------------------------------------
+
+// Gross branch: everything the services emit, converted exactly as the legacy pipeline converted it,
+// only counted and then discarded. This is the live "before" volume (what would have been stored),
+// so the savings dashboard needs no second stack.
+otelcol.exporter.loki "gross" {
+	forward_to = [loki.process.gross.receiver]
+}
+
+loki.process "gross" {
+	stage.metrics {
+		metric.counter {
+			name              = "gross_log_bytes_total"
+			description       = "Bytes of log lines emitted by the services (before filtering)"
+			action            = "add"
+			match_all         = true
+			count_entry_bytes = true
+		}
+
+		metric.counter {
+			name        = "gross_log_lines_total"
+			description = "Log lines emitted by the services (before filtering)"
+			action      = "inc"
+			match_all   = true
+		}
+	}
+
+	forward_to = []
+}
+
+// Net branch.
+// Health probes are noise at any log level, so they are dropped explicitly rather than relying on
+// the probe being logged at DEBUG.
+otelcol.processor.filter "logs" {
+	error_mode = "ignore"
+
+	logs {
+		log_record = ["IsMatch(body, \"health_probe\")"]
+	}
+
+	output {
+		logs = [otelcol.processor.transform.logs.input]
+	}
+}
+
+otelcol.processor.transform "logs" {
+	error_mode = "ignore"
+
+	log_statements {
+		context    = "log"
+		statements = [
+			// PII: customer emails and card last-4 appear in DEBUG logs (request_headers_parsed).
+			"replace_pattern(body, \"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}\", \"<email:redacted>\")",
+			"replace_pattern(body, \"card_last4=[0-9]{4}\", \"card_last4=****\")",
+			// Every line carries its source file, function and line number, which nobody queries in Loki.
+			"delete_key(attributes, \"code.filepath\")",
+			"delete_key(attributes, \"code.function\")",
+			"delete_key(attributes, \"code.lineno\")",
+		]
+	}
+
+	output {
+		logs = [otelcol.processor.batch.logs.input]
+	}
+}
+
+otelcol.processor.batch "logs" {
 	send_batch_size = 512
 	timeout         = "2s"
 
 	output {
-		// Currently sends 100% of traces (including /health and routine healthy calls) to Tempo.
+		logs = [otelcol.exporter.loki.net.input]
+	}
+}
+
+otelcol.exporter.loki "net" {
+	forward_to = [loki.process.net.receiver]
+}
+
+loki.process "net" {
+	// Defense in depth for PII. The transform above should already have redacted everything, so this
+	// counter should stay at 0; a non-zero value means a redaction rule stopped matching.
+	stage.match {
+		selector = "{exporter=\"OTLP\"} |~ \"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}|card_last4=[0-9]{4}\""
+
+		stage.metrics {
+			metric.counter {
+				name        = "pii_backstop_hits_total"
+				description = "Log lines that still contained PII after the first redaction layer"
+				action      = "inc"
+				match_all   = true
+			}
+		}
+	}
+
+	stage.replace {
+		expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
+		replace    = "<email:redacted>"
+	}
+
+	stage.replace {
+		expression = "card_last4=([0-9]{4})"
+		replace    = "****"
+	}
+
+	// DEBUG heartbeats and request tracing are the bulk of the volume. WARN, ERROR and the
+	// SILENT_SETTLEMENT_MISMATCH audit line (ERROR) are never DEBUG, so they are never dropped here.
+	stage.match {
+		selector            = "{level=\"DEBUG\"}"
+		action              = "drop"
+		drop_counter_reason = "debug_noise"
+	}
+
+	// Net volume: what is actually sent to Loki (compare gross_log_bytes_total).
+	stage.metrics {
+		metric.counter {
+			name              = "net_log_bytes_total"
+			description       = "Bytes of log lines sent to Loki"
+			action            = "add"
+			match_all         = true
+			count_entry_bytes = true
+		}
+
+		metric.counter {
+			name        = "net_log_lines_total"
+			description = "Log lines sent to Loki"
+			action      = "inc"
+			match_all   = true
+		}
+	}
+
+	forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3. TRACES: still the starter passthrough, replaced in the traces commit
+// ---------------------------------------------------------------------------------------------
+
+otelcol.processor.batch "traces" {
+	send_batch_size = 512
+	timeout         = "2s"
+
+	output {
 		traces = [otelcol.exporter.otlp.tempo.input]
-		// Currently ships 100% of DEBUG heartbeats and unredacted payload logs to Loki.
-		logs = [otelcol.exporter.loki.default.input]
 	}
 }
 
@@ -89,17 +241,8 @@ otelcol.exporter.otlp "tempo" {
 	}
 }
 
-otelcol.exporter.loki "default" {
-	forward_to = [loki.process.passthrough.receiver]
-}
-
-loki.process "passthrough" {
-	// Add stage.drop / stage.replace rules here to cut noisy DEBUG logs and redact PII.
-	forward_to = [loki.write.default.receiver]
-}
-
-loki.write "default" {
+prometheus.remote_write "local" {
 	endpoint {
-		url = "http://loki:3100/loki/api/v1/push"
+		url = "http://prometheus:9090/api/v1/write"
 	}
 }
