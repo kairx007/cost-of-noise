@@ -10,6 +10,15 @@ contactPoints:
           url: http://grafana:3000/api/health
           httpMethod: POST
 
+  - orgId: 1
+    name: recorder-webhook
+    receivers:
+      - uid: recorder_webhook
+        type: webhook
+        settings:
+          url: http://host.docker.internal:8099/webhook
+          httpMethod: POST
+
 policies:
   - orgId: 1
     receiver: local-webhook
@@ -17,3 +26,11 @@ policies:
     group_wait: 5s
     group_interval: 30s
     repeat_interval: 30m
+    routes:
+      # Page-level alerts also tell the incident recorder controller (P7). continue keeps the default route.
+      - receiver: recorder-webhook
+        object_matchers:
+          - ["severity", "=", "page"]
+        continue: true
+        group_wait: 2s
+        group_interval: 10s

@@ -1,0 +1,12 @@
+apiVersion: 1
+datasources:
+  - name: recorder-loki
+    uid: recorder-loki
+    type: loki
+    access: proxy
+    url: http://recorder-loki:3100
+  - name: recorder-tempo
+    uid: recorder-tempo
+    type: tempo
+    access: proxy
+    url: http://recorder-tempo:3200

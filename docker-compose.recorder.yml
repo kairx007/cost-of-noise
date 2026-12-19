@@ -1,0 +1,38 @@
+# Opt-in incident recorder. Started by recorder/controller.py on a red alert, never by default.
+#   docker compose -p cost-of-noise -f docker-compose.recorder.yml --profile recorder up -d
+# Joins the main stack's network so Alloy and Grafana reach it by name. Short retention, strict memory.
+services:
+  recorder-loki:
+    image: grafana/loki:3.3.2
+    container_name: recorder-loki
+    profiles: [recorder]
+    user: "root"
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    environment:
+      GOMEMLIMIT: 150MiB
+    volumes:
+      - ./telemetry/loki/loki.yaml:/etc/loki/loki.yaml:ro
+    ports:
+      - "3101:3100"
+    mem_limit: 200m
+    networks: [main]
+
+  recorder-tempo:
+    image: grafana/tempo:2.6.1
+    container_name: recorder-tempo
+    profiles: [recorder]
+    user: "root"
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    environment:
+      GOMEMLIMIT: 250MiB
+    volumes:
+      - ./telemetry/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+    ports:
+      - "3201:3200"
+    mem_limit: 320m
+    networks: [main]
+
+networks:
+  main:
+    name: cost-of-noise_default
+    external: true

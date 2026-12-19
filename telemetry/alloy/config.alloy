@@ -164,7 +164,7 @@ otelcol.processor.transform "logs" {
 	}
 
 	output {
-		logs = [otelcol.processor.batch.logs.input]
+		logs = [otelcol.processor.batch.logs.input, otelcol.exporter.loki.recorder.input]
 	}
 }
 
@@ -281,7 +281,7 @@ otelcol.processor.transform "traces" {
 	}
 
 	output {
-		traces = [otelcol.connector.spanmetrics.default.input, otelcol.processor.tail_sampling.default.input]
+		traces = [otelcol.connector.spanmetrics.default.input, otelcol.processor.tail_sampling.default.input, otelcol.exporter.otlp.recorder.input]
 	}
 }
 
@@ -419,5 +419,42 @@ otelcol.exporter.otlp "tempo" {
 prometheus.remote_write "local" {
 	endpoint {
 		url = "http://prometheus:9090/api/v1/write"
+	}
+}
+
+// EXTENSION POINT: recorder
+// Full-detail copy (all log levels, 100% of traces) for the opt-in incident recorder. Logs are taken
+// AFTER the redaction transform, so the recorder never sees raw PII. The recorder containers exist only
+// during an incident (recorder/controller.py); while they are down these exporters fail fast and drop,
+// so nothing is stored and the main path is unaffected.
+otelcol.exporter.loki "recorder" {
+	forward_to = [loki.write.recorder.receiver]
+}
+
+loki.write "recorder" {
+	endpoint {
+		url                 = "http://recorder-loki:3100/loki/api/v1/push"
+		max_backoff_period  = "1s"
+		max_backoff_retries = 1
+		batch_wait          = "1s"
+	}
+}
+
+otelcol.exporter.otlp "recorder" {
+	client {
+		endpoint = "recorder-tempo:4317"
+
+		tls {
+			insecure = true
+		}
+	}
+
+	retry_on_failure {
+		enabled = false
+	}
+
+	sending_queue {
+		enabled    = true
+		queue_size = 50
 	}
 }
